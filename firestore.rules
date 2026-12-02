@@ -6,7 +6,7 @@ service cloud.firestore {
     // the shared debt tab
     match /kisses/_ledger {
       allow read: if true;
-      allow create, update: if request.resource.data.keys().hasOnly(['sent', 'updated'])
+      allow create, update: if request.resource.data.keys().hasOnly(['sent', 'updated', 'payoffs'])
                             && request.resource.data.sent is map;
     }
 
@@ -16,13 +16,14 @@ service cloud.firestore {
       allow create: if id != '_ledger'
         && request.resource.data.type in ['kiss', 'hug', 'papoi', 'draw']
         && request.resource.data.time is int
-        && request.resource.data.keys().hasOnly(['type', 'color', 'location', 'mediaUrl', 'from', 'fromName', 'time', 'count'])
-        // sending many at once: only Papoi Biftekoulis, up to 999
+        && request.resource.data.keys().hasOnly(['type', 'color', 'location', 'mediaUrl', 'from', 'fromName', 'time', 'count', 'payoff'])
+        // many at once: Papoi Biftekoulis any time; anyone else only as a pay-off (the app allows one a day)
         && (!('count' in request.resource.data)
             || (request.resource.data.count is int
                 && request.resource.data.count >= 2
                 && request.resource.data.count <= 999
-                && request.resource.data.fromName == 'Papoi Biftekoulis'));
+                && (request.resource.data.fromName == 'Papoi Biftekoulis'
+                    || request.resource.data.get('payoff', false) == true)));
       allow update, delete: if false;
     }
 

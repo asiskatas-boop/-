@@ -8,8 +8,9 @@
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="description" content="Send a kiss, a hug, a papoi or a drawing.">
 <title>Ηλία ρίχτο</title>
-<link rel="manifest" href="/manifest.json">
-<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<link rel="manifest" href="/manifest.json?v=2">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png?v=2">
+<link rel="icon" type="image/png" href="/icon.png?v=2">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Literata:ital,opsz,wght@0,7..72,400;0,7..72,700;0,7..72,900;1,7..72,700&family=Commissioner:wght@900&family=Roboto+Mono:wght@700&family=Courier+Prime:wght@400;700&family=Permanent+Marker&display=swap" rel="stylesheet">
@@ -562,6 +563,8 @@
     transition: transform .2s var(--spring), box-shadow .15s;
   }
   #payoff-btn:active { transform: translate(2px, 3px); box-shadow: 1px 1px 0 var(--ink); }
+  #payoff-btn:disabled { background: var(--paper); color: var(--ink-soft); box-shadow: var(--lift); font-weight: 700; font-size: 15px; transform: none; }
+  .multi .counts.hidden { display: none; }
   .times {
     position: absolute; top: 14px; right: 14px;
     padding: 4px 10px;
@@ -1276,14 +1279,27 @@ function myDebt() {
   if (!myName || !ledgerLoaded) return 0;
   return owesTable().find(r => r.name === myName)?.owes || 0;
 }
+// Everyone else can pay off their whole debt in one go, but only once a day.
+let payoffs = {};          // name -> time of last pay-off, from the shared tab
+let payoffPending = 0;     // how many the next send pays off
+function paidOffToday() {
+  const t = payoffs[myName];
+  return !!t && new Date(t).toDateString() === new Date().toDateString();
+}
 function syncMulti() {
-  const on = canBulk();
-  $('multi').classList.toggle('hidden', !on);
-  if (!on && sendCount !== 1) setCount(1);
-  const owes = on ? myDebt() : 0;
+  const bulk = canBulk();
+  const owes = selectedType !== 'draw' ? myDebt() : 0;
+  const limited = !bulk && owes > 0;               // the once-a-day pay-off
+  $('multi').classList.toggle('hidden', !bulk && !limited);
+  $('counts').classList.toggle('hidden', !bulk);
+  if (!bulk && sendCount !== 1) setCount(1);
   const pay = $('payoff-btn');
   pay.classList.toggle('hidden', owes < 1);
-  if (owes > 0) pay.textContent = `Pay off my debt: send ${owes} ${owes === 1 ? typeWords[selectedType] : typePlurals[selectedType]}`;
+  const used = limited && paidOffToday();
+  pay.disabled = used;
+  if (owes > 0) pay.textContent = used
+    ? 'Paid off today. The next pay-off is tomorrow.'
+    : `Pay off my debt: send ${owes} ${owes === 1 ? typeWords[selectedType] : typePlurals[selectedType]}${limited ? ' (once a day)' : ''}`;
 }
 $('counts').addEventListener('click', e => {
   const b = e.target.closest('button');
@@ -1292,7 +1308,8 @@ $('counts').addEventListener('click', e => {
 $('payoff-btn').addEventListener('click', () => {
   const owes = myDebt();
   if (owes < 1) return;
-  setCount(owes);
+  if (!canBulk() && paidOffToday()) { toast('You already paid off today. Try again tomorrow.'); return; }
+  payoffPending = owes;
   $('send-btn').click();
 });
 
@@ -2086,7 +2103,9 @@ $('send-btn').addEventListener('click', async () => {
     return;
   }
 
-  const count = canBulk() ? sendCount : 1;
+  const isPayoff = payoffPending > 0;
+  const count = isPayoff ? payoffPending : (canBulk() ? sendCount : 1);
+  payoffPending = 0;
   sending = true;
   btn.disabled = true;
   btn.textContent = 'Sending…';
@@ -2135,11 +2154,12 @@ $('send-btn').addEventListener('click', async () => {
       time: Date.now()
     };
     if (count > 1) data.count = count;
+    if (isPayoff) data.payoff = true;
 
     const ref = fs.doc(fs.collection(db, 'kisses'));
     markSeen(ref.id);
     await fs.setDoc(ref, data);
-    addToLedger(myName, count);
+    addToLedger(myName, count, isPayoff);
     setCount(1);
     notifyOthers(ref.id);
 
@@ -2207,6 +2227,7 @@ function showReceive(k) {
   const many = `${n} ${typePlurals[type]}`;
   $('receive-caption').textContent = mine
     ? (n > 1 ? `You sent ${many}` : `You sent a ${word}`)
+    : k.payoff ? `${k.fromName || 'Someone'} paid off the debt: ${many}`
     : n > 1 ? `${many}${who}`
     : (type === 'hug' ? `A big hug${who}` : `A ${word}${who}`);
   $('receive-times').classList.toggle('hidden', n < 2);
@@ -2410,6 +2431,7 @@ function startLedger() {
     const d = snap.exists() ? snap.data() : {};
     ledger = {};
     for (const [n, v] of Object.entries(d.sent || {})) if (typeof v === 'number') ledger[n] = v;
+    payoffs = d.payoffs || {};
     ledgerLoaded = true;
     renderLedger();
     if (receiveShownFor && !$('receive-view').classList.contains('hidden')) {
@@ -2423,10 +2445,11 @@ function startLedger() {
   });
 }
 
-async function addToLedger(name, n = 1) {
+async function addToLedger(name, n = 1, payoff = false) {
   try {
-    await fs.setDoc(fs.doc(db, 'kisses', '_ledger'),
-      { sent: { [name]: fs.increment(n) }, updated: Date.now() }, { merge: true });
+    const change = { sent: { [name]: fs.increment(n) }, updated: Date.now() };
+    if (payoff) change.payoffs = { [name]: Date.now() };
+    await fs.setDoc(fs.doc(db, 'kisses', '_ledger'), change, { merge: true });
   } catch (err) {
     console.error('Ledger update failed:', err);
     toast('Sent, but the tab didn’t update.');
@@ -2649,6 +2672,7 @@ if (new URLSearchParams(location.search).has('demo')) {
   window.demoInline = async () => { const u = await drawingDataUrl(); return u && { len: u.length, head: u.slice(0, 23) }; };
   window.demoLedger = (sent) => { ledger = sent; ledgerLoaded = true; renderLedger(); };
   window.demoMe = (n) => { myName = n; renderLedger(); syncMulti(); };
+  window.demoPayoffs = (p) => { payoffs = p; syncMulti(); };
   window.demoAgenda = (items) => { agenda = items; agendaLoaded = true; renderAgenda(); };
 }
 </script>
