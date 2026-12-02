@@ -3,8 +3,8 @@
   "short_name": "Ηλία ρίχτο",
   "start_url": "/",
   "display": "standalone",
-  "background_color": "#f2e8d5",
-  "theme_color": "#f2e8d5",
+  "background_color": "#1a0b33",
+  "theme_color": "#160a2e",
   "icons": [
     {
       "src": "/icon.png?v=2",
